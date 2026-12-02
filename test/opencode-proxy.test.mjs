@@ -2,6 +2,7 @@ import { test } from 'node:test';
 import assert from 'node:assert/strict';
 import { fork } from 'node:child_process';
 import { once } from 'node:events';
+import { setTimeout as sleep } from 'node:timers/promises';
 import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,8 +14,8 @@ const source = fileURLToPath(new URL('../proxy.mjs', import.meta.url));
 const events = [
   { type: 'tool-call', toolCallId: 'call_fixture', toolName: 'lookup', input: { query: 'fixture' } },
   { type: 'finish', finishReason: 'tool-calls', totalUsage: {
-    inputTokens: 1000, outputTokens: 17, cachedInputTokens: 800,
-    inputTokenDetails: { cacheWriteTokens: 100 },
+    inputTokens: 1000, outputTokens: 17,
+    inputTokenDetails: { cacheReadTokens: 800, cacheWriteTokens: 100 },
   } },
 ].map(event => JSON.stringify(event));
 
@@ -96,4 +97,51 @@ test('early exit and startup timeout reject, foreign HTTP is refused and externa
   assert.equal(await external.ensureStarted(), url);
   await external.close();
   assert.equal(await (await fetch(url + '/health')).text(), 'OK');
+});
+
+
+test('aborting a streaming Responses request closes an upstream generation awaiting headers', async t => {
+  let arrived;
+  let disconnected;
+  const started = new Promise(resolve => { arrived = resolve; });
+  const ended = new Promise(resolve => { disconnected = resolve; });
+  const upstream = await startMockUpstream({ onRequest(req, res) {
+    if (req.url !== '/alpha/generate') return;
+    res.once('close', disconnected);
+    arrived();
+    return true;
+  } });
+  const manager = createProxyManager({ upstreamURL: 'http://127.0.0.1:' + upstream.port });
+  t.after(async () => { await manager.close(); await upstream.close(); });
+  const base = await manager.ensureStarted();
+  const controller = new AbortController();
+  const response = fetch(base + '/v1/responses', {
+    method: 'POST',
+    headers: { authorization: 'Bearer user_fixture', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'fixture', input: 'wait', stream: true }),
+    signal: controller.signal,
+  });
+  const rejected = assert.rejects(response, { name: 'AbortError' });
+  await Promise.race([started, sleep(2_000, null, { ref: false }).then(() => { throw Error('generation did not start'); })]);
+  controller.abort();
+  await rejected;
+  await Promise.race([ended, sleep(2_000, null, { ref: false }).then(() => { throw Error('upstream remained open'); })]);
+});
+
+test('managed model discovery does not reuse an inventory from another account', async t => {
+  const upstream = await startMockUpstream({ onRequest(req, res) {
+    if (req.url !== '/provider/v1/models') return;
+    const model = req.headers.authorization === 'Bearer user_first' ? 'first-model' : 'second-model';
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ data: [{ id: model }] }));
+    return true;
+  } });
+  const manager = createProxyManager({ upstreamURL: 'http://127.0.0.1:' + upstream.port });
+  t.after(async () => { await manager.close(); await upstream.close(); });
+  const base = await manager.ensureStarted();
+  for (const [key, model] of [['user_first', 'first-model'], ['user_second', 'second-model']]) {
+    const response = await fetch(base + '/v1/models', { headers: { authorization: 'Bearer ' + key } });
+    assert.equal(response.status, 200);
+    assert.deepEqual((await response.json()).data.map(item => item.id), [model]);
+  }
 });

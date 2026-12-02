@@ -1069,6 +1069,8 @@ function normalizeUsage(u) {
   if (!ot) {  // 0, null, undefined, NaN → zero input + cached (anti false billing)
     u.inputTokens = 0;
     u.cachedInputTokens = 0;
+  } else if (u.inputTokenDetails?.cacheReadTokens != null) {
+    u.cachedInputTokens = u.inputTokenDetails.cacheReadTokens;
   }
 }
 
@@ -2938,7 +2940,7 @@ let modelsLastFetch = 0;
 
 async function fetchModels(apiKey) {
   const now = Date.now();
-  if (dynamicModels && (now - modelsLastFetch) < CFG.modelRefreshIntervalMs) {
+  if (!MANAGED_PLUGIN && dynamicModels && (now - modelsLastFetch) < CFG.modelRefreshIntervalMs) {
     return dynamicModels;
   }
 
@@ -2957,13 +2959,16 @@ async function fetchModels(apiKey) {
     if (response.ok) {
       const data = await response.json();
       if (Array.isArray(data.data)) {
-        dynamicModels = data.data.map(m => ({
+        const models = data.data.map(m => ({
           id: m.id,
           name: m.id,
         }));
-        modelsLastFetch = now;
-        log('info', 'Fetched models from Provider API', { count: dynamicModels.length });
-        return dynamicModels;
+        if (!MANAGED_PLUGIN) {
+          dynamicModels = models;
+          modelsLastFetch = now;
+        }
+        log('info', 'Fetched models from Provider API', { count: models.length });
+        return models;
       }
     }
     log('warn', 'Provider models fetch failed, using hardcoded list', { status: response.status });

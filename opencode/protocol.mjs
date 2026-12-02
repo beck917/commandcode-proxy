@@ -6,6 +6,7 @@ const noArguments = { type: 'object', additionalProperties: false };
 const object = { type: 'object' };
 export const RPC = {
   id: PROVIDER_ID,
+  events: {},
   methods: {
     usage: {
       input: { ...noArguments, properties: { force: { type: 'boolean' } } },

@@ -10,6 +10,20 @@
 
 **社区**: [Linux.do](https://linux.do) — 一个友好的中文技术社区。
 
+## OpenCode 2.4.1 插件
+
+准备 Node.js 24 和 Bun 1.4.5，在本仓库目录运行 `npm ci` 和 `npm run build:opencode`。Bun 用于构建终端侧栏。插件启动时使用 Node.js 在回环地址的随机端口运行代理。
+
+参考[最小配置](examples/opencode.json)，将此仓库的绝对目录路径加到 OpenCode 的 `opencode.json` 的 `plugins` 数组。重启 OpenCode，用 `/connect` 为 Command Code 输入 API Key，再在 `/models` 里选择 **Command Code (Go Proxy)** 的模型。凭据优先读取 OpenCode 当前连接，其次是 `COMMANDCODE_API_KEY`、`COMMAND_CODE_API_KEY`，最后是 `~/.commandcode/auth.json`。CLI 登录导入后成为 OpenCode 独立保存的连接，CLI 退出不会删除它。
+
+`/commandcode-login` 会提供官方浏览器登录链接。回调监听在 OpenCode 服务端的回环地址。使用远程 OpenCode 服务时，请转发回调端口，或者在 `/connect` 手工输入 Key。可通过插件选项 `loginPort` 设定回调端口。
+
+侧栏显示凭据来源、套餐、5 小时／周／月额度、重置时间和账号汇总，有些字段可能取不到。使用 `/commandcode-usage` 手动刷新。Cache 段仅统计当前会话已加载且属于该 provider 的消息。缓存读取率为读取 token 除以非缓存输入、读取、写入之和。
+
+Node.js 不在服务端 PATH 时，可通过插件选项 `nodePath` 指定绝对路径。高级选项 `proxyURL` 支持回环 HTTP 或 HTTPS，外部代理会收到模型请求和账号 Key，请使用你控制的地址。卸载时删除插件配置并重启 OpenCode。若需删除已保存的 Key，请另外在 OpenCode 中移除 Command Code 连接。
+
+云端验证使用模拟上游和隔离项目。构建后，在配备 Python 3 的 Linux 上将 `OPENCODE_BIN` 设为 2.4.1 可执行文件，再运行 `npm run test:opencode:host`。真实浏览器授权、套餐数据与 Go 上游接受情况需用本人账号另行核验。
+
 ## 快速开始
 
 ```bash

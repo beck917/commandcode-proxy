@@ -63,3 +63,33 @@ jobs:
 
       - name: Run tests
         run: bun test
+
+  test-opencode:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: '1.4.5'
+      - run: npm ci
+      - run: npm run build:opencode
+      - name: Install OpenCode 2.4.1
+        run: |
+          set -euo pipefail
+          install_dir="$RUNNER_TEMP/opencode"
+          mkdir -p "$install_dir"
+          cd "$install_dir"
+          base_url=https://github.com/anomalyco/opencode/releases/download/v2.4.1
+          archive=opencode-linux-x64-baseline.tar.gz
+          curl --fail --silent --show-error --location --max-time 90 -O "$base_url/SHA256SUMS"
+          curl --fail --silent --show-error --location --max-time 90 -O "$base_url/$archive"
+          awk -v file="$archive" '$2 == file' SHA256SUMS | sha256sum --check -
+          tar -xzf "$archive"
+          echo "OPENCODE_BIN=$install_dir/opencode" >> "$GITHUB_ENV"
+      - name: Verify plugin in the pinned host
+        run: npm run test:opencode:host
+      - run: npm pack --dry-run
