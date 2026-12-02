@@ -92,4 +92,16 @@ jobs:
           echo "OPENCODE_BIN=$install_dir/opencode" >> "$GITHUB_ENV"
       - name: Verify plugin in the pinned host
         run: npm run test:opencode:host
-      - run: npm pack --dry-run
+      - name: Check the plugin package
+        run: |
+          set -o pipefail
+          npm pack --dry-run --json | node --input-type=module -e '
+            import assert from "node:assert/strict";
+            import { readFileSync } from "node:fs";
+            const [pack] = JSON.parse(readFileSync(0, "utf8"));
+            const files = new Set(pack.files.map(file => file.path));
+            for (const path of ["server.mjs", "dist/tui.js", "proxy.mjs", "examples/opencode.json"]) {
+              assert.ok(files.has(path), "Missing from package: " + path);
+            }
+            assert.ok(!files.has("config.json"), "Local proxy configuration must be excluded.");
+          '

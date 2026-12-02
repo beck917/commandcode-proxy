@@ -1,6 +1,6 @@
 import { createEffect, createMemo, createSignal, For, onCleanup, onMount, Show } from 'solid-js';
 import type { Plugin } from '@opencode/plugin/tui';
-import { PROVIDER_ID, RPC } from './protocol.mjs';
+import { INTEGRATION_ID, PROVIDER_ID, RPC } from './protocol.mjs';
 import { sessionCache, usageRows } from './presentation.mjs';
 
 const refreshInterval = 60_000;
@@ -24,25 +24,27 @@ function Panel({ context, sessionID, listeners }: {
   listeners: Set<() => Promise<void>>;
 }) {
   const rpc = context.client.rpc(RPC);
-  const lifetime = new AbortController();
-  const [snapshot, setSnapshot] = createSignal<any>();
+  const [snapshot, setSnapshot] = createSignal<unknown>();
   const [clock, setClock] = createSignal(Date.now());
   const cache = createMemo(() => sessionCache(context.data.session.message.list(sessionID), PROVIDER_ID));
   const rows = createMemo(() => usageRows(snapshot(), cache(), clock()));
-  let refresh: Promise<void> | undefined;
+  let current: { controller: AbortController; promise: Promise<void> } | undefined;
 
   const load = (force = false) => {
-    if (!refresh) {
-      refresh = rpc.usage({ force }, { signal: lifetime.signal }).then(value => {
-        if (!lifetime.signal.aborted) setSnapshot(value);
-      }).catch(() => {
-        if (!lifetime.signal.aborted) setSnapshot({ state: 'unavailable', fields: {} });
-      }).finally(() => {
-        refresh = undefined;
+    if (current) return current.promise;
+    const controller = new AbortController();
+    const promise = rpc.usage({ force }, { signal: controller.signal }).then(value => {
+      if (!controller.signal.aborted) setSnapshot(value);
+    }).catch(() => {
+      if (!controller.signal.aborted) setSnapshot({ state: 'unavailable', fields: {} });
+    }).finally(() => {
+      if (current?.controller === controller) {
+        current = undefined;
         setClock(Date.now());
-      });
-    }
-    return refresh;
+      }
+    });
+    current = { controller, promise };
+    return promise;
   };
 
   const manual = () => load(true);
@@ -50,9 +52,24 @@ function Panel({ context, sessionID, listeners }: {
     listeners.add(manual);
     void load();
     const timer = setInterval(() => void load(), refreshInterval);
+    let accountTimer: ReturnType<typeof setTimeout> | undefined;
+    function changed(event: { data: { integrationID: string } }) {
+      if (event.data.integrationID !== INTEGRATION_ID) return;
+      current?.controller.abort();
+      current = undefined;
+      setSnapshot(undefined);
+      clearTimeout(accountTimer);
+      accountTimer = setTimeout(() => void load(true), 75);
+    }
+    const stopUpdated = context.data.on('credential.updated', changed);
+    const stopSwitched = context.data.on('credential.switched', changed);
     onCleanup(() => {
       clearInterval(timer);
-      lifetime.abort();
+      clearTimeout(accountTimer);
+      stopUpdated();
+      stopSwitched();
+      current?.controller.abort();
+      current = undefined;
       listeners.delete(manual);
     });
   });
@@ -98,6 +115,7 @@ const plugin: Plugin.Plugin = {
         const lifetime = new AbortController();
         const signal = lifetime.signal;
         let loginRunning = false;
+        let loginSequence = 0;
         onCleanup(() => lifetime.abort());
         context.keymap.layer(() => ({
           mode: 'global',
@@ -129,6 +147,7 @@ const plugin: Plugin.Plugin = {
               run: async () => {
                 if (loginRunning) return;
                 loginRunning = true;
+                const started = ++loginSequence;
                 try {
                   const login = await rpc.loginStart({}, { signal }) as { url?: string; state: string; message: string };
                   if (signal.aborted) return;
@@ -136,10 +155,15 @@ const plugin: Plugin.Plugin = {
                     context.ui.toast.show({ message: login.message });
                     return;
                   }
-                  void context.ui.dialog.alert({
+                  void context.ui.dialog.confirm({
                     title: 'Command Code sign-in',
                     message: 'Open this URL in your browser. Remote sessions need callback port forwarding, or use /connect.\n\n' + login.url,
-                  });
+                    label: { confirm: 'Keep waiting', cancel: 'Cancel sign-in' },
+                  }).then(cancel => {
+                    if (cancel === false && !signal.aborted && loginRunning && loginSequence === started) {
+                      return rpc.loginCancel({}, { signal });
+                    }
+                  }).catch(() => {});
                   while (!signal.aborted) {
                     await wait(1_500, signal);
                     if (signal.aborted) break;

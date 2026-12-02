@@ -8,22 +8,24 @@ const maxTimeout = 5 * 60_000;
 
 export async function startBrowserLogin({ connectKey, timeoutMs = maxTimeout, port = 0 }) {
   const state = randomBytes(32).toString('base64url');
-  const controller = new AbortController();
   const sockets = new Set();
   let result = { state: 'pending', message: 'Complete sign-in in your browser.' };
-  let processing = false;
+  let saving;
   let timer;
+
+  function stopListening(except) {
+    if (server.listening) server.close();
+    for (const socket of sockets) {
+      if (socket !== except) socket.destroy();
+    }
+  }
 
   function finish(next, message, response, status) {
     if (result.state !== 'pending') return;
     result = { state: next, message };
     clearTimeout(timer);
-    if (next !== 'success') controller.abort();
-    server.close();
-    for (const socket of sockets) {
-      if (socket !== response?.socket) socket.destroy();
-    }
-    if (response) reply(response, status, { success: next === 'success' });
+    stopListening(response?.socket);
+    if (response && !response.destroyed) reply(response, status, { success: next === 'success' });
   }
 
   function reply(response, status, body) {
@@ -41,7 +43,7 @@ export async function startBrowserLogin({ connectKey, timeoutMs = maxTimeout, po
     response.setHeader('cache-control', 'no-store');
     if (request.method === 'OPTIONS') return reply(response, 204);
     if (request.method !== 'POST') return reply(response, 405);
-    if (processing || result.state !== 'pending') return reply(response, 409);
+    if (saving || result.state !== 'pending') return reply(response, 409);
     if (!/^application\/json(?:\s*;|$)/i.test(request.headers['content-type'] ?? '')) return reply(response, 415);
 
     const chunks = [];
@@ -49,7 +51,7 @@ export async function startBrowserLogin({ connectKey, timeoutMs = maxTimeout, po
     request.on('data', chunk => {
       size += chunk.length;
       if (size > maxBody) {
-        if (!processing) finish('failed', 'Sign-in response was too large.', response, 413);
+        if (!saving) finish('failed', 'Sign-in response was too large.', response, 413);
         return;
       }
       chunks.push(chunk);
@@ -57,7 +59,7 @@ export async function startBrowserLogin({ connectKey, timeoutMs = maxTimeout, po
     request.on('error', () => {});
     request.on('end', async () => {
       if (result.state !== 'pending') return;
-      if (processing) return reply(response, 409);
+      if (saving) return reply(response, 409);
       let callback;
       try {
         callback = JSON.parse(Buffer.concat(chunks).toString('utf8'));
@@ -68,13 +70,15 @@ export async function startBrowserLogin({ connectKey, timeoutMs = maxTimeout, po
       if (callback?.state !== state || !key || callback.error) {
         return finish('failed', 'Sign-in was rejected. Try again or use /connect.', response, 400);
       }
-      processing = true;
-      try {
-        await connectKey(key, controller.signal);
-        finish('success', 'Command Code connected.', response, 200);
-      } catch {
-        finish('failed', 'Could not save the connection. Try /connect.', response, 502);
-      }
+      // OpenCode's local credential write has no cancellation API. Consume the
+      // callback once and close the listener before starting the write.
+      clearTimeout(timer);
+      stopListening(response.socket);
+      result = { state: 'pending', message: 'Saving the connection.' };
+      saving = Promise.resolve().then(() => connectKey(key)).then(
+        () => finish('success', 'Command Code connected.', response, 200),
+        () => finish('failed', 'Could not save the connection. Try /connect.', response, 502),
+      );
     });
   }
 
@@ -100,6 +104,6 @@ export async function startBrowserLogin({ connectKey, timeoutMs = maxTimeout, po
   return {
     url: url.href,
     status: () => ({ ...result }),
-    cancel: () => finish('cancelled', 'Sign-in cancelled.'),
+    cancel: () => saving ?? finish('cancelled', 'Sign-in cancelled.'),
   };
 }

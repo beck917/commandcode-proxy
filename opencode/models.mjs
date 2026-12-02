@@ -1,11 +1,16 @@
 import { INTEGRATION_ID, NATIVE_RESPONSES, PROVIDER_ID } from './protocol.mjs';
 
-export async function discoverModels(base, credential) {
+export async function discoverModels(base, credential, signal) {
+  const controller = new AbortController();
+  const abort = () => controller.abort();
+  signal?.addEventListener('abort', abort, { once: true });
+  if (signal?.aborted) abort();
+  const timer = setTimeout(abort, 3_000);
   try {
     const response = await fetch(base + '/v1/models', {
       headers: credential ? { authorization: 'Bearer ' + credential.key } : {},
       redirect: 'error',
-      signal: AbortSignal.timeout(3_000),
+      signal: controller.signal,
     });
     if (!response.ok) return [];
     const body = await response.json();
@@ -14,15 +19,24 @@ export async function discoverModels(base, credential) {
       .map(row => ({ id: row.id, name: row.id })) : [];
   } catch {
     return [];
+  } finally {
+    clearTimeout(timer);
+    signal?.removeEventListener('abort', abort);
   }
 }
 
-export function registerProvider(editor, base, catalog) {
-  editor.update(PROVIDER_ID, provider => {
-    provider.name = 'Command Code (Go Proxy)';
-    provider.integrationID = INTEGRATION_ID;
-    provider.package = NATIVE_RESPONSES;
-    provider.settings = { baseURL: base + '/v1', provider: PROVIDER_ID };
+export function registerProvider(editor, base, catalog, sourceConnection) {
+  editor.add({
+    info: {
+      id: PROVIDER_ID,
+      name: 'Command Code (Go Proxy)',
+      integrationID: INTEGRATION_ID,
+      activation: 'auto',
+      package: NATIVE_RESPONSES,
+      settings: { baseURL: base + '/v1', provider: PROVIDER_ID },
+    },
+    models: [],
+    sourceConnection,
   });
 
   const source = editor.get(INTEGRATION_ID)?.models;

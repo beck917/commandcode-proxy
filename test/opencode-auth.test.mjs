@@ -101,3 +101,23 @@ test('errors while saving credentials are reported without error details', async
   assert.equal(f.login.status().state, 'failed');
   assert.ok(!JSON.stringify(f.login.status()).includes(key));
 });
+
+test('a host save that has already started cannot be reported as cancelled', async t => {
+  let save;
+  let accepted;
+  const started = new Promise(resolve => { accepted = resolve; });
+  const persistence = new Promise(resolve => { save = resolve; });
+  const f = await flow(t, { connectKey: async () => {
+    accepted();
+    await persistence;
+  } });
+  const callback = f.post({ apiKey: key, state: f.state });
+  t.after(() => { void callback.catch(() => {}); save(); });
+  await started;
+  const cancel = f.login.cancel();
+  assert.equal(f.login.status().state, 'pending');
+  save();
+  await cancel;
+  assert.equal((await callback).status, 200);
+  assert.equal(f.login.status().state, 'success');
+});

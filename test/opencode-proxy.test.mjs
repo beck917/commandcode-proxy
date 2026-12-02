@@ -94,7 +94,7 @@ test('early exit and startup timeout reject, foreign HTTP is refused and externa
   t.after(() => actual.close());
   const url = await actual.ensureStarted();
   const external = createProxyManager({ externalURL: url });
-  assert.equal(await external.ensureStarted(), url);
+  assert.notEqual(await external.ensureStarted(), url);
   await external.close();
   assert.equal(await (await fetch(url + '/health')).text(), 'OK');
 });
@@ -144,4 +144,82 @@ test('managed model discovery does not reuse an inventory from another account',
     assert.equal(response.status, 200);
     assert.deepEqual((await response.json()).data.map(item => item.id), [model]);
   }
+});
+
+test('managed generation does not follow an upstream redirect', async t => {
+  const unexpected = await startMockUpstream();
+  const upstream = await startMockUpstream({ onRequest(req, res) {
+    if (req.url !== '/alpha/generate') return;
+    res.writeHead(307, { location: 'http://127.0.0.1:' + unexpected.port + '/elsewhere' });
+    res.end();
+    return true;
+  } });
+  const manager = createProxyManager({ upstreamURL: 'http://127.0.0.1:' + upstream.port });
+  t.after(async () => { await manager.close(); await upstream.close(); await unexpected.close(); });
+  const base = await manager.ensureStarted();
+  const response = await fetch(base + '/v1/responses', {
+    method: 'POST', headers: { authorization: 'Bearer user_fixture', 'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'fixture', input: 'private prompt' }),
+  });
+  await response.text();
+  assert.equal(unexpected.seen.length, 0);
+  assert.equal(response.status, 502);
+});
+
+test('managed Responses removes the account key from HTTP, JSON and SSE errors', async t => {
+  const key = 'user_echo_fixture';
+  let results = 0;
+  const upstream = await startMockUpstream({ onRequest(req, res) {
+    if (req.url !== '/alpha/generate') return;
+    const error = { type: 'error', error: { message: 'Denied ' + key + ' again ' + key, statusCode: 400 } };
+    if (results++ === 0) {
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(JSON.stringify(error));
+    } else {
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.end([
+        { type: 'text-start' }, { type: 'text-delta', text: 'partial' }, error,
+      ].map(event => JSON.stringify(event) + '\n').join(''));
+    }
+    return true;
+  } });
+  const manager = createProxyManager({ upstreamURL: 'http://127.0.0.1:' + upstream.port });
+  t.after(async () => { await manager.close(); await upstream.close(); });
+  const base = await manager.ensureStarted();
+  for (const stream of [false, false, true]) {
+    const response = await fetch(base + '/v1/responses', {
+      method: 'POST', headers: { authorization: 'Bearer ' + key, 'content-type': 'application/json' },
+      body: JSON.stringify({ model: 'fixture', input: 'hello', stream }),
+    });
+    const text = await response.text();
+    assert.match(text, /Denied \[redacted\] again \[redacted\]/);
+    assert.ok(!text.includes(key));
+  }
+});
+
+test('external proxy routing rejects redirects before forwarding a prompt elsewhere', async t => {
+  const unexpected = await startMockUpstream();
+  const external = await startMockUpstream({ onRequest(req, res) {
+    if (req.url === '/health') {
+      res.end('OK');
+      return true;
+    }
+    if (req.url === '/v1/responses') {
+      res.writeHead(307, { location: 'http://127.0.0.1:' + unexpected.port + '/other' });
+      res.end();
+      return true;
+    }
+  } });
+  const manager = createProxyManager({ externalURL: 'http://127.0.0.1:' + external.port });
+  t.after(async () => { await manager.close(); await external.close(); await unexpected.close(); });
+  const base = await manager.ensureStarted();
+  const response = await fetch(base + '/v1/responses', {
+    method: 'POST', headers: { authorization: 'Bearer user_fixture', 'x-session-id': 'fixture-session',
+      'content-type': 'application/json' },
+    body: JSON.stringify({ model: 'fixture', input: 'private prompt' }),
+  });
+  await response.text();
+  assert.equal(external.seen.filter(row => row.url === '/v1/responses').length, 1);
+  assert.equal(unexpected.seen.length, 0);
+  assert.equal(response.status, 502);
 });

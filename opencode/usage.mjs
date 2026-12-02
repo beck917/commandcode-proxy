@@ -15,11 +15,12 @@ function epoch(value) {
   return Number.isFinite(result) && result > 0 ? result : undefined;
 }
 
-function windowUsage(value) {
+function windowUsage(value, now) {
   const used = nonnegative(value?.used);
   if (used === undefined) return;
   const cap = nonnegative(value.cap);
   const resetAt = epoch(value.resetAt);
+  if (resetAt !== undefined && resetAt <= now) return;
   return { used, ...(cap === undefined ? {} : { cap }), ...(resetAt === undefined ? {} : { resetAt }) };
 }
 
@@ -57,7 +58,7 @@ function subscribe(job, signal) {
 
 export function createUsageService({
   getCredential, baseURL = officialAPI, fetch: fetchImpl = fetch, now = Date.now,
-  timeoutMs = 6_000, refreshMs = 45_000, failureBackoffMs = 15_000,
+  timeoutMs = 25_000, refreshMs = 45_000, failureBackoffMs = 15_000,
 }) {
   const base = proxyURL(baseURL);
   let identity;
@@ -102,7 +103,8 @@ export function createUsageService({
     const unavailable = { state: 'unavailable', source: credential.source, fields: {}, checkedAt };
     const who = await query('/alpha/whoami', { limits: '1' }, credential.key, signal);
     const orgId = typeof who?.org?.id === 'string' && who.org.id ? who.org.id : undefined;
-    if (!who || (who.org != null && orgId === undefined)) return { snapshot: unavailable, failed: true };
+    const personal = who?.org == null && who?.success === true && isRecord(who.user);
+    if (!orgId && !personal) return { snapshot: unavailable, failed: true };
 
     const scoped = { orgId };
     const subscriptionResponse = await query('/alpha/billing/subscriptions', scoped, credential.key, signal);
@@ -114,6 +116,7 @@ export function createUsageService({
     const active = activeStatuses.has(subscription?.status) && (periodEnd === undefined || periodEnd > checkedAt);
     const period = current && active ? { start: periodStart, end: periodEnd } : undefined;
     const plan = active && typeof subscription?.planId === 'string' && /^[a-z0-9_-]{1,64}$/i.test(subscription.planId)
+      && !subscription.planId.includes(credential.key)
       ? subscription.planId : undefined;
 
     const [credits, summary] = await Promise.all([
@@ -142,8 +145,8 @@ export function createUsageService({
     }
 
     field('plan', plan);
-    field('fiveHour', windowUsage(credits?.windowLimits?.fiveHour), !credits);
-    field('weekly', windowUsage(credits?.windowLimits?.weekly), !credits);
+    field('fiveHour', windowUsage(credits?.windowLimits?.fiveHour, updatedAt), !credits);
+    field('weekly', windowUsage(credits?.windowLimits?.weekly, updatedAt), !credits);
     field('extra', nonnegative(credits?.credits?.purchasedCredits), !credits);
     field('monthly', monthly, !!period && (!credits || !summary));
     field('totals', totals(summary), !!period && !summary);
@@ -165,7 +168,13 @@ export function createUsageService({
         identity = account;
       }
       if (!account) return { state: 'disconnected', fields: {} };
-      if (cached?.snapshot.period?.end <= now()) cached = undefined;
+      if (cached) {
+        const { period, fields } = cached.snapshot;
+        const at = now();
+        if (period?.end <= at || fields.fiveHour?.value.resetAt <= at || fields.weekly?.value.resetAt <= at) {
+          cached = undefined;
+        }
+      }
       if (pending?.controller.signal.aborted) pending = undefined;
       if (!pending && cached && ((!force && now() < cached.nextAt) ||
         (cached.failed && now() < cached.nextAt))) {

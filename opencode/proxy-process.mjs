@@ -38,27 +38,26 @@ export function createProxyManager({
   function launch() {
     const controller = new AbortController();
     const active = { controller };
-    if (!external) {
-      active.child = fork(proxyPath, [], {
-        execPath: nodePath, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
-        env: {
-          CC_MANAGED_PLUGIN: '1',
-          ...(upstream ? { CC_API_BASE: upstream } : {}),
-          ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
-          ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
-        },
-      });
-      active.exited = new Promise(resolve => {
-        active.child.once('exit', resolve);
-        active.child.once('error', () => { if (!active.child.pid) resolve(); });
-      });
-      void active.exited.then(() => {
-        if (instance === active) instance = undefined;
-      });
-    }
+    active.child = fork(proxyPath, [], {
+      execPath: nodePath, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
+      env: {
+        CC_MANAGED_PLUGIN: '1',
+        ...(external ? { CC_MANAGED_EXTERNAL_PROXY: external } : {}),
+        ...(upstream ? { CC_API_BASE: upstream } : {}),
+        ...(process.env.PATH ? { PATH: process.env.PATH } : {}),
+        ...(process.env.SystemRoot ? { SystemRoot: process.env.SystemRoot } : {}),
+      },
+    });
+    active.exited = new Promise(resolve => {
+      active.child.once('exit', resolve);
+      active.child.once('error', () => { if (!active.child.pid) resolve(); });
+    });
+    void active.exited.then(() => {
+      if (instance === active) instance = undefined;
+    });
 
     const timer = setTimeout(() => controller.abort(new Error('Proxy startup timed out.')), startupTimeoutMs);
-    const ready = external ? Promise.resolve(external) : new Promise((resolve, reject) => {
+    const ready = new Promise((resolve, reject) => {
       active.child.once('error', () => reject(new Error('Could not start the Node proxy process.')));
       active.child.once('exit', () => reject(new Error('Node proxy exited before it was ready.')));
       active.child.once('message', message => {
@@ -71,8 +70,11 @@ export function createProxyManager({
       });
       controller.signal.addEventListener('abort', () => reject(controller.signal.reason), { once: true });
     });
-    active.ready = ready.then(url => checkHealth(url, controller.signal)).catch(async error => {
-      if (active.child) await terminate(active.child, active.exited);
+    active.ready = ready.then(async url => {
+      if (external) await checkHealth(external, controller.signal);
+      return checkHealth(url, controller.signal);
+    }).catch(async error => {
+      await terminate(active.child, active.exited);
       if (instance === active) instance = undefined;
       if (controller.signal.aborted) throw controller.signal.reason;
       throw error;
@@ -91,7 +93,7 @@ export function createProxyManager({
       const active = instance;
       if (!active) return;
       active.controller.abort(new Error('Proxy manager is closed.'));
-      if (active.child) await terminate(active.child, active.exited);
+      await terminate(active.child, active.exited);
       await active.ready.catch(() => {});
     },
   };

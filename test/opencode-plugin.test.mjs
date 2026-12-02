@@ -37,11 +37,7 @@ function host() {
         callbacks.provider = fn;
         fn({
           get: id => id === INTEGRATION_ID ? { models: new Map(source.map(model => [model.id, model])) } : undefined,
-          update: (id, update) => {
-            const draft = { id, name: id, package: '', activation: 'auto' };
-            update(draft);
-            providers.set(id, draft);
-          },
+          add: ({ info }) => providers.set(info.id, info),
           models: { update: (providerID, id, update) => update({ providerID, id, name: id }) },
         });
       },

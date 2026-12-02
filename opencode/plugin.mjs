@@ -31,11 +31,12 @@ export function createPlugin({
       });
       let login;
       let startingLogin;
+      let catalogRefresh;
+      const lifetime = new AbortController();
       let closed = false;
 
       const activeConnection = () => ctx.integration.connection.active(INTEGRATION_ID);
-      const hostCredential = async () => {
-        const connection = await activeConnection();
+      const hostCredential = async connection => {
         if (!connection) return;
         const value = await ctx.integration.connection.resolve(connection);
         const key = value?.type === 'key' ? value.key : value?.type === 'oauth' ? value.access : undefined;
@@ -43,19 +44,25 @@ export function createPlugin({
           : connection.type === 'env' && KEY_VARIABLES.includes(connection.name) ? connection.name : 'OpenCode';
         return { key, source };
       };
-      const getCredential = () => resolve({ hostCredential });
+      const account = async () => {
+        const connection = await activeConnection();
+        const credential = await resolve({ hostCredential: () => hostCredential(connection) });
+        return { connection, credential };
+      };
+      const getCredential = async () => (await account()).credential;
       const usage = usageService({ getCredential, baseURL: options.usageBaseURL ?? options.upstreamURL });
       const close = async () => {
         if (closed) return;
         closed = true;
+        lifetime.abort();
+        catalogRefresh?.abort();
         usage.close();
         await startingLogin?.catch(() => {});
-        login?.cancel();
+        await login?.cancel();
         await manager.close();
       };
-      const connectKey = (key, label, signal) =>
-        ctx.integration.connect.key({ integrationID: INTEGRATION_ID, key, ...(label ? { label } : {}) },
-          signal ? { signal } : undefined);
+      const connectKey = (key, label) =>
+        ctx.integration.connect.key({ integrationID: INTEGRATION_ID, key, ...(label ? { label } : {}) });
 
       try {
         await ctx.integration.transform(editor => {
@@ -66,13 +73,41 @@ export function createPlugin({
           editor.method.update({ integrationID: INTEGRATION_ID, method: { type: 'key', label: 'Command Code API key' } });
         });
         const base = await manager.ensureStarted();
-        const credential = await getCredential();
-        if (credential?.source === 'Command Code CLI' && !await activeConnection()) {
+        let initial = await account();
+        if (initial.credential?.source === 'Command Code CLI' && !initial.connection) {
           // The CLI login remains usable for this run if the host cannot import it.
-          await connectKey(credential.key, cliImport).catch(() => {});
+          await connectKey(initial.credential.key, cliImport).catch(() => {});
+          initial = await account();
         }
-        const catalog = await discover(base, credential);
-        await ctx.provider.transform(editor => registerProvider(editor, base, catalog));
+
+        let catalog = {
+          connection: initial.connection,
+          models: await discover(base, initial.credential, lifetime.signal),
+        };
+        async function refreshCatalog() {
+          catalogRefresh?.abort();
+          const refresh = new AbortController();
+          catalogRefresh = refresh;
+          const current = await account();
+          if (refresh.signal.aborted || closed) return;
+          const address = await manager.ensureStarted();
+          const models = await discover(address, current.credential, refresh.signal);
+          if (refresh.signal.aborted || closed) return;
+          catalog = { connection: current.connection, models };
+          await ctx.provider.reload();
+        }
+        await ctx.provider.transform(editor => registerProvider(editor, base, catalog.models, catalog.connection));
+        if (ctx.event) {
+          void (async () => {
+            const events = ctx.event.subscribe({
+              types: ['credential.updated', 'credential.switched'],
+              signal: lifetime.signal,
+            });
+            for await (const event of events) {
+              if (event.data.integrationID === INTEGRATION_ID) void refreshCatalog().catch(() => {});
+            }
+          })().catch(() => {});
+        }
         const filter = { providerID: PROVIDER_ID };
         await ctx.session.hook('model.request', async event => {
           event.baseURL = await manager.ensureStarted() + '/v1';
@@ -98,7 +133,7 @@ export function createPlugin({
             if (closed) return { state: 'cancelled', message: 'The plugin is closed.' };
             if (login?.status().state !== 'pending') {
               startingLogin ??= startLogin({
-                connectKey: (key, signal) => connectKey(key, undefined, signal),
+                connectKey: key => connectKey(key),
                 port: options.loginPort,
               }).then(value => { login = value; }).finally(() => { startingLogin = undefined; });
               try {
@@ -116,7 +151,7 @@ export function createPlugin({
           loginCancel: async input => {
             checkInput(input);
             await startingLogin?.catch(() => {});
-            login?.cancel();
+            await login?.cancel();
             return login?.status() ?? idleLogin;
           },
         });

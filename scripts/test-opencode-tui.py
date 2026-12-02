@@ -23,7 +23,9 @@ def check_tui(host, base, session):
     chunks = bytearray()
     text = ""
     deadline = time.monotonic() + 18
-    required = ["Command Code", "Cache (loaded session messages)", "Hit rate 80%"]
+    required = ["Command Code", "Cache (loaded session messages)", "Hit rate 80%", "5-hour: $1.00 / $3.00"]
+    signalled_ready = False
+    requested_refresh = False
     try:
         while time.monotonic() < deadline and child.poll() is None:
             if not select.select([master], [], [], 0.2)[0]:
@@ -35,10 +37,18 @@ def check_tui(host, base, session):
             # Strip CSI and OSC controls. The text was written by the renderer.
             plain = re.sub(rb"\x1b\][^\x07]*(?:\x07|\x1b\\)|\x1b\[[0-?]*[ -/]*[@-~]", b"", chunks)
             text = plain.decode("utf-8", errors="replace")
-            if all(phrase in text for phrase in required):
+            if not signalled_ready and all(phrase in text for phrase in required):
+                print("sidebar-ready", flush=True)
+                signalled_ready = True
+            if signalled_ready and not requested_refresh and "Plan: go-alternate" in text:
+                os.write(master, b"/commandcode-usage")
+                time.sleep(0.2)
+                os.write(master, b"\r")
+                requested_refresh = True
+            if requested_refresh and "5-hour: $2.00 / $3.00" in text:
                 return
         missing = [phrase for phrase in required if phrase not in text]
-        raise RuntimeError(f"TUI did not render {missing}: {text[-2200:]}")
+        raise RuntimeError(f"TUI render/refresh incomplete (missing={missing}, account_switched={requested_refresh}): {text[-2500:]}")
     finally:
         if child.poll() is None:
             child.terminate()

@@ -20,13 +20,13 @@ function fixture(options) {
       state.calls.push({ path: path.pathname, query: Object.fromEntries(path.searchParams), auth: init.headers.authorization });
       const response = (payload, status = 200) => new Response(JSON.stringify(payload), { status });
       switch (path.pathname) {
-        case '/alpha/whoami': return response({ org: { id: state.org } }, state.whoStatus);
-        case '/alpha/billing/subscriptions': return response({ data: { status: state.status, planId: 'go',
+        case '/alpha/whoami': return response(state.whoPayload ?? { org: { id: state.org } }, state.whoStatus);
+        case '/alpha/billing/subscriptions': return response({ data: { status: state.status, planId: state.planId ?? 'go',
           currentPeriodStart: state.start, currentPeriodEnd: state.end } });
         case '/alpha/billing/credits': {
           if (state.hang) await sleep(10_000, undefined, { signal: init.signal });
           return response({
-            windowLimits: { fiveHour: { used: 1, cap: 3, resetAt: '2026-12-02T05:00:00Z' },
+            windowLimits: { fiveHour: { used: 1, cap: 3, resetAt: state.resetAt ?? '2026-12-02T05:00:00Z' },
               weekly: { used: 4, cap: state.missing ? 'bad' : 6 } },
             credits: { monthlyCredits: 8, purchasedCredits: 2.5 },
           }, state.creditsStatus);
@@ -143,4 +143,51 @@ test('session cache counts read and write separately and replaces duplicate IDs'
   } };
   assert.deepEqual(sessionCache([compact], model.providerID),
     { input: 0, output: 0, reasoning: 3, read: 0, write: 0, hitRate: undefined, count: 1 });
+});
+
+test('the default billing deadline accommodates a seven-second upstream lookup', async t => {
+  const service = createUsageService({
+    getCredential: async () => ({ key: 'user_fixture', source: 'OpenCode' }),
+    fetch: async (url, init) => {
+      if (url.pathname.endsWith('/whoami')) {
+        await sleep(7_000, null, { signal: init.signal });
+        return Response.json({ success: true, user: { id: "fixture-user" }, org: null });
+      }
+      if (url.pathname.endsWith('/subscriptions')) return Response.json({ data: null });
+      return Response.json({ windowLimits: { fiveHour: { used: 1, cap: 3 } } });
+    },
+  });
+  t.after(() => service.close());
+  assert.deepEqual((await service.load()).fields.fiveHour?.value, { used: 1, cap: 3 });
+});
+
+
+test('malformed whoami cannot select personal billing', async t => {
+  const f = fixture();
+  t.after(() => f.service.close());
+  f.state.whoPayload = {};
+  const result = await f.service.load();
+  assert.equal(result.state, 'unavailable');
+  assert.deepEqual(f.state.calls.map(row => row.path), ['/alpha/whoami']);
+});
+
+test('a cached rolling quota refreshes at its reset even within the cache TTL', async t => {
+  const f = fixture();
+  t.after(() => f.service.close());
+  f.state.resetAt = '2026-12-02T00:00:01Z';
+  assert.equal((await f.service.load()).fields.fiveHour.value.resetAt, Date.parse(f.state.resetAt));
+  f.advance(1500);
+  f.state.resetAt = '2026-12-02T05:00:00Z';
+  const updated = await f.service.load();
+  assert.equal(updated.fields.fiveHour.value.resetAt, Date.parse(f.state.resetAt));
+  assert.equal(f.state.calls.filter(row => row.path === '/alpha/whoami').length, 2);
+});
+
+test('a plan ID echoed from the account credential is never displayed', async t => {
+  const f = fixture();
+  t.after(() => f.service.close());
+  f.state.planId = 'user_fixture';
+  const result = await f.service.load();
+  assert.equal(result.fields.plan, undefined);
+  assert.ok(!JSON.stringify(result).includes(f.state.planId));
 });

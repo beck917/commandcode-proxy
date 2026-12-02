@@ -25,7 +25,6 @@
   },
   "files": [
     "proxy.mjs",
-    "config.json",
     "server.mjs",
     "opencode/*.mjs",
     "dist/tui.js",
