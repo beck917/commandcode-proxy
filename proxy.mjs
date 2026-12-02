@@ -383,13 +383,19 @@ function getSessionId(incomingHeaders, apiKey, promptCacheKey, ccBody) {
     incomingHeaders['x-session-id'],
     incomingHeaders['x-claude-code-session-id'],
     incomingHeaders['session_id'],
-    promptCacheKey,
+    isCacheKey(promptCacheKey) ? promptCacheKey : undefined,
   ];
   for (const id of candidates) {
     if (id && typeof id === 'string' && id.length >= 8) return id;
   }
   // 客户端未提供会话标识时按请求内容派生
   return deriveSessionId(apiKey, ccBody);
+}
+
+function isCacheKey(key) {
+  // Body input is not parsed as an HTTP header. Reject characters fetch cannot forward.
+  return typeof key === 'string' && key.length > 0 && key === key.trim()
+    && !/[^\x20-\x7e\xa0-\xff]/.test(key);
 }
 
 // CC 线上信封的 threadId 只接受合法 UUID —— 对应 CLI 的 toWireThreadId：
@@ -440,6 +446,8 @@ const INIT_REFRESH_MS = 8 * 60 * 60 * 1000;    // 8h
 const INIT_JITTER_MS  = 2 * 60 * 60 * 1000;    // 2h 抖动
 
 async function ensureInitialized(apiKey, signal) {
+  // The CLI opts out of both fingerprint recording and lifecycle telemetry.
+  if (CFG.telemetry === false || ['1', 'true'].includes(process.env.DO_NOT_TRACK)) return;
   const state = getOrCreateKeyState(apiKey);
   const now = Date.now();
   if (now < state.nextInitAt) return;
@@ -757,7 +765,7 @@ function buildCcRequest(openaiReq) {
   // 把断点落在 system 最后一块 —— 缓存按前缀计算，system 正是最前的那段前缀。
   const hasCacheMarker = systemBlocks.some(b => b.cache_control) || ccMessages.some(msg =>
     Array.isArray(msg.content) && msg.content.some(part => part?.cache_control));
-  if (prompt_cache_key && !hasCacheMarker && systemBlocks.length) {
+  if (isCacheKey(prompt_cache_key) && !hasCacheMarker && systemBlocks.length) {
     systemBlocks[systemBlocks.length - 1].cache_control = { type: 'ephemeral' };
   }
 
@@ -2164,7 +2172,7 @@ function convertAnthropicToOpenAI(anthropicReq) {
   const toolNameFromId = {};
   const openaiMessages = [];
 
-  if (systemPrompt) {
+  if (systemPrompt || systemBlocks?.some(block => block.cache_control)) {
     openaiMessages.push({ role: 'system', content: systemBlocks && systemBlocks.length ? systemBlocks : systemPrompt });
   }
 
@@ -2293,6 +2301,7 @@ function convertAnthropicToOpenAI(anthropicReq) {
   if (anthropicReq.top_p !== undefined) openaiReq.top_p = anthropicReq.top_p;
   if (anthropicReq.stop_sequences) openaiReq.stop = anthropicReq.stop_sequences;
   if (anthropicReq.metadata?.user_id) openaiReq.user = anthropicReq.metadata.user_id;
+  if (anthropicReq.prompt_cache_key !== undefined) openaiReq.prompt_cache_key = anthropicReq.prompt_cache_key;
 
   // 7. Anthropic thinking → reasoning_effort（LiteLLM 标准映射）
   if (anthropicReq.thinking) {
@@ -2591,6 +2600,7 @@ async function handleMessages(req, res) {
   // Convert Anthropic → OpenAI → CC
   let openaiReq = convertAnthropicToOpenAI(anthropicReq);
   const ccBody = buildCcRequest(openaiReq);
+  const promptCacheKey = openaiReq.prompt_cache_key;
   // issue #20：ccBody 已建好，原始请求树（anthropicReq）与中间树（openaiReq）都不再被引用，
   // 显式断开以便尽早回收 —— 否则它们会和 ccBody 一起活到整段请求结束。
   openaiReq = null;
@@ -2607,7 +2617,7 @@ async function handleMessages(req, res) {
   try {
     // 首次初始化（fingerprint + lifecycle）
     await ensureInitialized(apiKey, abortController.signal);
-    const ccResponse = await forwardToCC(ccBody, apiKey, req.headers, abortController.signal);
+    const ccResponse = await forwardToCC(ccBody, apiKey, req.headers, abortController.signal, promptCacheKey);
 
     if (!ccResponse.ok) {
       const errorText = await ccResponse.text().catch(() => '');
@@ -2977,6 +2987,15 @@ function responsesTextOf(content) {
   return content.map(p => (p && typeof p === 'object' ? (p.text || '') : '')).join('');
 }
 
+function responsesTextWithCacheControl(content) {
+  if (!Array.isArray(content) || !content.some(part => part?.cache_control && !isResponsesImagePart(part))) {
+    return responsesTextOf(content);
+  }
+  return content.filter(part => part && !isResponsesImagePart(part) && (part.text || part.cache_control))
+    .map(part => ({ type: 'text', text: part.text || '',
+      ...(part.cache_control ? { cache_control: part.cache_control } : {}) }));
+}
+
 /** `input_image` 部件（含省略 type 只带 image_url 的写法）。 */
 function isResponsesImagePart(part) {
   return !!part && typeof part === 'object' && (part.type === 'input_image' || part.image_url !== undefined);
@@ -3102,7 +3121,7 @@ function convertResponsesToChat(respReq) {
   const messages = [];
 
   if (respReq.instructions !== undefined && respReq.instructions !== null) {
-    const sys = responsesTextOf(respReq.instructions);
+    const sys = responsesTextWithCacheControl(respReq.instructions);
     if (sys) messages.push({ role: 'system', content: sys });
   }
 
@@ -3157,7 +3176,7 @@ function convertResponsesToChat(respReq) {
           break;
         }
         case 'message': {
-          const text = responsesTextOf(item.content);
+          const text = responsesTextWithCacheControl(item.content);
           const images = responsesImagePartsOf(item.content);
           if (item.role === 'assistant') {
             // assistant 消息上的图没有落点：Chat 的 assistant 内容只有文本槽
@@ -3171,7 +3190,7 @@ function convertResponsesToChat(respReq) {
             flushPending();
             messages.push({
               role: 'user',
-              content: [...(text ? [{ type: 'text', text }] : []), ...images],
+              content: [...(Array.isArray(text) ? text : text ? [{ type: 'text', text }] : []), ...images],
             });
           } else {
             flushPending();
@@ -3245,6 +3264,7 @@ function convertResponsesToChat(respReq) {
   if (respReq.max_output_tokens !== undefined) out.max_tokens = respReq.max_output_tokens;
   if (respReq.temperature !== undefined) out.temperature = respReq.temperature;
   if (respReq.top_p !== undefined) out.top_p = respReq.top_p;
+  if (respReq.prompt_cache_key !== undefined) out.prompt_cache_key = respReq.prompt_cache_key;
   if (respReq.parallel_tool_calls !== undefined) out.parallel_tool_calls = respReq.parallel_tool_calls;
   const eff = respReq.reasoning && typeof respReq.reasoning === 'object' ? respReq.reasoning.effort : undefined;
   if (eff) out.reasoning_effort = eff;
