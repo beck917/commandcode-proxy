@@ -4,7 +4,7 @@
   "type": "module",
   "description": "Command Code → OpenAI 兼容代理",
   "license": "MIT",
-  "main": "proxy.mjs",
+  "main": "./server.mjs",
   "scripts": {
     "start": "node proxy.mjs",
     "dev": "node --watch proxy.mjs",
@@ -15,5 +15,9 @@
   },
   "engines": {
     "node": ">=18.0.0"
+  },
+  "exports": {
+    ".": "./server.mjs",
+    "./server": "./server.mjs"
   }
 }
