@@ -9,7 +9,6 @@ const MARKER = { type: 'ephemeral', ttl: '1h' };
 const upstreamUsage = {
   inputTokens: 997,
   outputTokens: 19,
-  cachedInputTokens: 113,
   inputTokenDetails: { noCacheTokens: 843, cacheReadTokens: 113, cacheWriteTokens: 41 },
 };
 const upstreamEvents = [
@@ -154,4 +153,23 @@ test('an invalid body cache key cannot break the upstream request header', async
   assert.equal(wire.headers['x-session-id'], wire.body.threadId);
   assert.match(wire.body.threadId, /^[0-9a-f-]{36}$/);
   assert.equal(wire.body.params.system[0].cache_control, undefined);
+});
+
+test('a long body cache key falls back without exceeding upstream header limits', async t => {
+  const s = await setup();
+  t.after(() => s.close());
+  for (const protocol of ['responses', 'messages']) {
+    const wire = await generate(s, protocol, { prompt_cache_key: 'a'.repeat(20_000) });
+    assert.equal(wire.headers['x-session-id'], wire.body.threadId);
+    assert.match(wire.body.threadId, /^[0-9a-f-]{36}$/);
+  }
+});
+
+test('a UUID-shaped key with an invalid variant stays in the header only', async t => {
+  const s = await setup();
+  t.after(() => s.close());
+  const invalid = '00000000-0000-4000-0000-000000000000';
+  const wire = await generate(s, 'responses', { prompt_cache_key: invalid });
+  assert.equal(wire.headers['x-session-id'], invalid);
+  assert.ok(!Object.hasOwn(wire.body, 'threadId'));
 });

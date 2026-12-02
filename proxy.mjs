@@ -394,7 +394,7 @@ function getSessionId(incomingHeaders, apiKey, promptCacheKey, ccBody) {
 
 function isCacheKey(key) {
   // Body input is not parsed as an HTTP header. Reject characters fetch cannot forward.
-  return typeof key === 'string' && key.length > 0 && key === key.trim()
+  return typeof key === 'string' && key.length > 0 && key.length <= 1024 && key === key.trim()
     && !/[^\x20-\x7e\xa0-\xff]/.test(key);
 }
 
@@ -403,7 +403,7 @@ function isCacheKey(key) {
 // 非 UUID 的 session 值一律不发，避免上游看到真 CLI 永远不会产生的 threadId。
 function isWireUuid(v) {
   return typeof v === 'string'
-    && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v);
+    && /^(?:[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}|00000000-0000-0000-0000-000000000000|ffffffff-ffff-ffff-ffff-ffffffffffff)$/i.test(v);
 }
 
 // ── 每 Key 独立状态（fingerprint + 初始化节流） ──
@@ -965,7 +965,7 @@ function createSseTranslator(model, completionId, created) {
             usage = event.usage;
             this.inputTokens = event.usage.inputTokens ?? 0;
             this.outputTokens = event.usage.outputTokens ?? 0;
-            this.cachedInputTokens = event.usage.cachedInputTokens ?? 0;
+            this.cachedInputTokens = event.usage.inputTokenDetails?.cacheReadTokens ?? event.usage.cachedInputTokens ?? 0;
           }
           break;
         }
@@ -1067,6 +1067,8 @@ function normalizeUsage(u) {
   if (!ot) {  // 0, null, undefined, NaN → zero input + cached (anti false billing)
     u.inputTokens = 0;
     u.cachedInputTokens = 0;
+  } else if (u.inputTokenDetails?.cacheReadTokens != null) {
+    u.cachedInputTokens = u.inputTokenDetails.cacheReadTokens;
   }
 }
 
@@ -1083,7 +1085,7 @@ function anthropicInputTokens(usage, noCacheOverride) {
   if (typeof noCacheOverride === 'number' && noCacheOverride >= 0) return noCacheOverride;
   const noCache = u.inputTokenDetails && u.inputTokenDetails.noCacheTokens;
   if (typeof noCache === 'number' && noCache >= 0) return noCache;
-  const cacheRead = u.cachedInputTokens || (u.inputTokenDetails && u.inputTokenDetails.cacheReadTokens) || 0;
+  const cacheRead = u.cachedInputTokens ?? u.inputTokenDetails?.cacheReadTokens ?? 0;
   const cacheWrite = (u.inputTokenDetails && u.inputTokenDetails.cacheWriteTokens) || 0;
   return Math.max(0, (u.inputTokens || 0) - cacheRead - cacheWrite);
 }

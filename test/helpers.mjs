@@ -110,6 +110,7 @@ export async function startProxy({ upstreamPort, env = {}, cwd } = {}) {
     cwd: workdir,
     env: { ...process.env, PORT: String(port), HOST: '127.0.0.1',
       CC_API_BASE: 'http://127.0.0.1:' + upstreamPort,
+      DO_NOT_TRACK: '0',             // keep telemetry tests independent of the shell preference
       CC_USE_PROVIDER_MODELS: 'false',   // 不访问 /provider/v1/models
       ...env },
     stdio: ['ignore', 'pipe', 'pipe'],
