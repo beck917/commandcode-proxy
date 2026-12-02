@@ -145,7 +145,7 @@ test('session cache counts read and write separately and replaces duplicate IDs'
     { input: 0, output: 0, reasoning: 3, read: 0, write: 0, hitRate: undefined, count: 1 });
 });
 
-test('the default billing deadline accommodates a seven-second upstream lookup', async t => {
+test('the default billing deadline accommodates a seven-second upstream lookup', { timeout: 12_000 }, async t => {
   const service = createUsageService({
     getCredential: async () => ({ key: 'user_fixture', source: 'OpenCode' }),
     fetch: async (url, init) => {
