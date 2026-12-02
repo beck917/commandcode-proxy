@@ -11,13 +11,28 @@
     "test": "node --test test/*.test.mjs",
     "test:bun": "bun test",
     "docker:build": "docker build -t commandcode-proxy:latest .",
-    "docker:build:multi": "docker buildx build --platform linux/amd64,linux/arm64 -t commandcode-proxy:latest ."
+    "docker:build:multi": "docker buildx build --platform linux/amd64,linux/arm64 -t commandcode-proxy:latest .",
+    "build:opencode": "bun scripts/build-opencode-tui.ts"
   },
   "engines": {
     "node": ">=18.0.0"
   },
   "exports": {
     ".": "./server.mjs",
-    "./server": "./server.mjs"
+    "./server": "./server.mjs",
+    "./tui": "./dist/tui.js"
+  },
+  "files": [
+    "proxy.mjs",
+    "config.json",
+    "server.mjs",
+    "opencode/*.mjs",
+    "dist/tui.js",
+    "examples/opencode.json",
+    "README_zh.md"
+  ],
+  "devDependencies": {
+    "@opentui/solid": "0.9.4",
+    "solid-js": "1.9.17"
   }
 }
