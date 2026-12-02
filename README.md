@@ -10,6 +10,20 @@ Built by analyzing official CLI network traffic to accurately replicate the Comm
 
 **Community**: [Linux.do](https://linux.do) — a friendly Chinese tech community.
 
+## OpenCode 2.4.1 plugin
+
+From this checkout, run `npm ci` and `npm run build:opencode` with Node.js 24 and Bun 1.4.5 on your PATH. Bun builds the TUI bundle. The server launches a Node proxy on a private loopback port.
+
+Add the absolute path to the checkout to the `plugins` array of your OpenCode `opencode.json`. See [the minimal configuration](examples/opencode.json). Restart OpenCode, use `/connect` to enter your Command Code API key, and select a **Command Code (Go Proxy)** model in `/models`. The plugin checks the active OpenCode connection, then `COMMANDCODE_API_KEY` and `COMMAND_CODE_API_KEY`, then `~/.commandcode/auth.json`. When OpenCode imports a CLI login, it keeps an independent saved connection.
+
+Use `/commandcode-login` for browser sign-in. Open the displayed URL in a browser. The callback is on the OpenCode server's loopback address. For a remote server, forward the callback port or use the API key option in `/connect`. You can reserve a callback port with the plugin option `loginPort`.
+
+Use `/commandcode-usage` to refresh account limits. The sidebar shows the plan and live 5-hour, weekly, and monthly data when the account API supplies it. The cache section counts only loaded messages from this provider in the current session. Its read rate is cache reads divided by uncached input plus cache reads and writes.
+
+If Node is outside the server's PATH, set the plugin option `nodePath` to its absolute path. The optional `proxyURL` accepts loopback HTTP or HTTPS. An external proxy receives prompts and the account API key. Only configure one you control. Remove the plugin entry and restart OpenCode to unload it. Remove the Command Code connection in OpenCode if you also want to delete its saved key.
+
+For a credential-free integration test, set `OPENCODE_BIN` to the OpenCode 2.4.1 CLI and run `npm run test:opencode:host` on Linux with Python 3. It creates a temporary project and uses a mock upstream. Browser completion and live Go account billing still require validation with your account.
+
 ## Quick Start
 
 ```bash

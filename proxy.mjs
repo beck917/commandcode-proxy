@@ -6,11 +6,15 @@ import http from 'http';
 import https from 'https';
 import tls from 'tls';
 import { Readable } from 'stream';
+import { pipeline } from 'node:stream/promises';
 import crypto from 'crypto';
 import { randomUUID } from 'crypto';
 import { readFileSync, existsSync, appendFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
+
+const MANAGED_PLUGIN = process.env.CC_MANAGED_PLUGIN === '1';
+const MANAGED_EXTERNAL_PROXY = MANAGED_PLUGIN && process.env.CC_MANAGED_EXTERNAL_PROXY;
 
 // ── 配置加载 ──────────────────────────────────────
 const __dirname = dirname(fileURLToPath(import.meta.url));
@@ -35,7 +39,7 @@ function loadConfig() {
   };
 
   const configPath = resolve(__dirname, 'config.json');
-  if (existsSync(configPath)) {
+  if (!MANAGED_PLUGIN && existsSync(configPath)) {
     try {
       const user = JSON.parse(readFileSync(configPath, 'utf-8'));
       Object.assign(defaults, user);
@@ -59,6 +63,11 @@ function loadConfig() {
   if (process.env.CC_EMPTY_SYSTEM_PLACEHOLDER) defaults.emptySystemPlaceholder = process.env.CC_EMPTY_SYSTEM_PLACEHOLDER !== 'false';
   if (process.env.CC_UPSTREAM_PROXY) defaults.upstreamProxy = process.env.CC_UPSTREAM_PROXY;
 
+  if (MANAGED_PLUGIN) {
+    defaults.host = '127.0.0.1';
+    defaults.port = 0;
+    defaults.logFile = '';
+  }
   return defaults;
 }
 
@@ -236,8 +245,10 @@ async function checkProtocolDrift() {
     log('warn', 'CC version check failed', { error: e.message });
   }
 }
-checkProtocolDrift(); // 启动时立即检查
-setInterval(checkProtocolDrift, CC_VERSION_REFRESH_MS);
+if (!MANAGED_PLUGIN) {
+  checkProtocolDrift(); // 启动时立即检查
+  setInterval(checkProtocolDrift, CC_VERSION_REFRESH_MS);
+}
 
 // 请求体大小上限：默认 100MB，可用环境变量 CC_MAX_BODY_MB 覆盖（正整数，单位 MB）。
 // 默认值保持 100MB（573e260 为修 issue #7 设定）——不要下调，理由是有实际证据的：
@@ -446,6 +457,7 @@ const INIT_REFRESH_MS = 8 * 60 * 60 * 1000;    // 8h
 const INIT_JITTER_MS  = 2 * 60 * 60 * 1000;    // 2h 抖动
 
 async function ensureInitialized(apiKey, signal) {
+  if (MANAGED_PLUGIN) return;
   // The CLI opts out of both fingerprint recording and lifecycle telemetry.
   if (CFG.telemetry === false || ['1', 'true'].includes(process.env.DO_NOT_TRACK)) return;
   const state = getOrCreateKeyState(apiKey);
@@ -1162,7 +1174,11 @@ const CC_STATUS_MAP = {
   503: { status: 503, type: 'temporarily_unavailable' },
 };
 
-function mapCcError(ccStatus, ccBody) {
+function redactManagedError(value, apiKey) {
+  return MANAGED_PLUGIN && apiKey && typeof value === 'string' ? value.replaceAll(apiKey, '[redacted]') : value;
+}
+
+function mapCcError(ccStatus, ccBody, apiKey) {
   const mapped = CC_STATUS_MAP[ccStatus] || { status: 502, type: 'upstream_error' };
   let message = `CC API error (${ccStatus})`;
   let code = null;
@@ -1179,6 +1195,9 @@ function mapCcError(ccStatus, ccBody) {
     }
   }
 
+  message = redactManagedError(message, apiKey);
+  code = redactManagedError(code, apiKey);
+
   // CC 429 响应可能带 retry-after
   if (ccStatus === 429) {
     return {
@@ -1194,9 +1213,9 @@ function mapCcError(ccStatus, ccBody) {
   return { status: mapped.status, code, body: { error: { message, type: mapped.type, ...(code ? { code } : {}) } } };
 }
 
-function mapCcEventError(event) {
-  const message = event.error?.message || event.message || 'Unknown CC error';
-  const code = event.error?.code || event.code || null;
+function mapCcEventError(event, apiKey) {
+  const message = redactManagedError(event.error?.message || event.message || 'Unknown CC error', apiKey);
+  const code = redactManagedError(event.error?.code || event.code || null, apiKey);
   // 上游 error 事件除了 message 还可能自带 statusCode / isRetryable ——
   // CLI 的 readStreamErrorEvent 读的正是这两个字段，取值链是
   //   parseEmbeddedErrorJSON(message)?.status ?? error.statusCode ?? null
@@ -1488,6 +1507,7 @@ async function proxyFetch(urlStr, options = {}) {
 
 /** 上游请求入口：配了代理走隧道，否则用原生 fetch（默认路径行为完全不变）。 */
 function upstreamFetch(urlStr, options) {
+  if (MANAGED_PLUGIN) return fetch(urlStr, { ...options, redirect: 'error' });
   return UPSTREAM_PROXY ? proxyFetch(urlStr, options) : fetch(urlStr, options);
 }
 
@@ -2940,7 +2960,7 @@ let modelsLastFetch = 0;
 
 async function fetchModels(apiKey) {
   const now = Date.now();
-  if (dynamicModels && (now - modelsLastFetch) < CFG.modelRefreshIntervalMs) {
+  if (!MANAGED_PLUGIN && dynamicModels && (now - modelsLastFetch) < CFG.modelRefreshIntervalMs) {
     return dynamicModels;
   }
 
@@ -2959,13 +2979,16 @@ async function fetchModels(apiKey) {
     if (response.ok) {
       const data = await response.json();
       if (Array.isArray(data.data)) {
-        dynamicModels = data.data.map(m => ({
+        const models = data.data.map(m => ({
           id: m.id,
           name: m.id,
         }));
-        modelsLastFetch = now;
-        log('info', 'Fetched models from Provider API', { count: dynamicModels.length });
-        return dynamicModels;
+        if (!MANAGED_PLUGIN) {
+          dynamicModels = models;
+          modelsLastFetch = now;
+        }
+        log('info', 'Fetched models from Provider API', { count: models.length });
+        return models;
       }
     }
     log('warn', 'Provider models fetch failed, using hardcoded list', { status: response.status });
@@ -3360,7 +3383,7 @@ function sendResponsesError(res, status, type, message, retryAfter) {
 }
 
 // CC NDJSON → Responses 具名 SSE 事件（每个事件都必需的 sequence_number 递增发送）
-function createResponsesSseTranslator(model, responseId, created) {
+function createResponsesSseTranslator(model, responseId, created, apiKey) {
   let seq = 0;
   const sse = (type, data) => 'event: ' + type + '\ndata: ' + JSON.stringify(Object.assign({ type, sequence_number: seq++ }, data)) + '\n\n';
   let createdSent = false;
@@ -3521,13 +3544,13 @@ function createResponsesSseTranslator(model, responseId, created) {
         }
 
         case 'error': {
-          this.upstreamError = mapCcEventError(event);
+          this.upstreamError = mapCcEventError(event, apiKey);
           // 上游在 HTTP 200 之后于**流内**报错时，这里以前只赋值不打日志：客户端收到 400，
           // 而 journalctl 里一片安静（本次排障就是靠 nginx 的 body_bytes_sent=0 反推的）。
           // 对齐 /v1/chat/completions 路径的 CC stream error。
           log('warn', 'CC stream error', {
             path: '/v1/responses',
-            message: event.error?.message || event.message || 'Unknown error',
+            message: this.upstreamError.body.error.message,
             upstreamStatus: this.upstreamError.reportedStatus,
             code: this.upstreamError.code,
             mappedTo: this.upstreamError.status,
@@ -3654,14 +3677,14 @@ async function handleResponses(req, res) {
 
     if (!ccResponse.ok) {
       const errorText = await ccResponse.text().catch(() => '');
-      const mapped = mapCcError(ccResponse.status, errorText);
-      log('error', 'CC API error', { status: ccResponse.status, path: '/v1/responses', code: mapped.code, body: summarizeUpstreamError(errorText) });
+      const mapped = mapCcError(ccResponse.status, errorText, apiKey);
+      log('error', 'CC API error', { status: ccResponse.status, path: '/v1/responses', code: mapped.code, body: summarizeUpstreamError(redactManagedError(errorText, apiKey)) });
       sendResponsesError(res, mapped.status, mapped.body.error.type, mapped.body.error.message, mapped.body.retry_after);
       return;
     }
 
     if (stream) {
-      translator = createResponsesSseTranslator(model, responseId, created);
+      translator = createResponsesSseTranslator(model, responseId, created, apiKey);
       let buffer = '';
       let started = false;
       const decoder = new TextDecoder();
@@ -3779,11 +3802,11 @@ async function handleResponses(req, res) {
           log('error', 'Stream error', { message: e.message, path: '/v1/responses' });
           try { abortController.abort(); } catch (e2) {}
           if (!started) {
-            sendResponsesError(res, 502, 'proxy_error', 'Upstream error: ' + e.message, 10);
+            sendResponsesError(res, 502, 'proxy_error', 'Upstream error: ' + message, 10);
             return;
           }
           if (!res.writableEnded) {
-            try { res.write(translator.errorEvent(e.message)); } catch (e2) {}
+            try { res.write(translator.errorEvent(message)); } catch (e2) {}
           }
         }
       } finally {
@@ -3837,9 +3860,9 @@ async function handleResponses(req, res) {
               break;
             case 'error':
               lastCcEvent = event.type;
-              upstreamError = mapCcEventError(event);
+              upstreamError = mapCcEventError(event, apiKey);
               log('warn', 'CC stream error (non-stream)', {
-                message: event.error ? event.error.message : event.message,
+                message: upstreamError.body.error.message,
                 upstreamStatus: upstreamError.reportedStatus,
                 upstreamRetryable: event.error?.isRetryable,
                 code: upstreamError.code,
@@ -3910,11 +3933,12 @@ async function handleResponses(req, res) {
     }
   } catch (e) {
     if (e.name === 'AbortError' || e.code === 'ABORT_ERR') return;
-    log('error', 'Responses handler error', { message: e.message });
+    const message = redactManagedError(e.message, apiKey);
+    log('error', 'Responses handler error', { message });
     if (!res.headersSent) {
-      sendResponsesError(res, 502, 'proxy_error', 'Upstream error: ' + e.message, 10);
+      sendResponsesError(res, 502, 'proxy_error', 'Upstream error: ' + message, 10);
     } else if (!res.writableEnded) {
-      try { res.write(translator ? translator.errorEvent(e.message) : ''); } catch (e2) {}
+      try { res.write(translator ? translator.errorEvent(message) : ''); } catch (e2) {}
       try { res.end(); } catch (e2) {}
     }
   }
@@ -3938,6 +3962,46 @@ async function handleModels(req, res) {
 function handleHealth(req, res) {
   res.writeHead(200, { 'Content-Type': 'text/plain' });
   res.end('OK');
+}
+
+
+async function relayManagedRequest(req, res, path) {
+  const key = getApiKey(req.headers);
+  let body;
+  if (req.method === 'POST') {
+    if (!key) return sendResponsesError(res, 401, 'authentication_error', 'Missing API key');
+    try {
+      body = JSON.stringify(await readBody(req));
+    } catch (error) {
+      return sendResponsesError(res, error.statusCode ?? 400, 'invalid_request_error', error.message);
+    }
+  }
+  if (res.destroyed) return;
+  const controller = new AbortController();
+  res.once('close', () => controller.abort());
+  const headers = {};
+  for (const name of ['accept', 'x-session-id', 'x-cmd-zdr']) {
+    if (typeof req.headers[name] === 'string') headers[name] = req.headers[name];
+  }
+  if (body !== undefined) headers['content-type'] = 'application/json';
+  if (key) headers.authorization = 'Bearer ' + key;
+  try {
+    const upstream = await fetch(MANAGED_EXTERNAL_PROXY + path, {
+      method: req.method, headers, body, redirect: 'error', signal: controller.signal,
+    });
+    const forwarded = {};
+    for (const name of ['content-type', 'retry-after']) {
+      const value = upstream.headers.get(name);
+      if (value) forwarded[name] = value;
+    }
+    res.writeHead(upstream.status, forwarded);
+    if (upstream.body) await pipeline(Readable.fromWeb(upstream.body), res);
+    else res.end();
+  } catch {
+    if (res.destroyed) return;
+    if (res.headersSent) res.destroy();
+    else sendResponsesError(res, 502, 'upstream_error', 'External proxy request failed');
+  }
 }
 
 // ── 服务器 ──────────────────────────────────────────
@@ -3983,7 +4047,10 @@ const server = http.createServer(async (req, res) => {
   }
 
   try {
-    if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
+    if (MANAGED_EXTERNAL_PROXY && ((url.pathname === '/v1/responses' && req.method === 'POST') ||
+        (url.pathname === '/v1/models' && req.method === 'GET'))) {
+      await relayManagedRequest(req, res, url.pathname);
+    } else if (url.pathname === '/v1/chat/completions' && req.method === 'POST') {
       await handleChatCompletions(req, res);
     } else if (url.pathname === '/v1/messages' && req.method === 'POST') {
       await handleMessages(req, res);
@@ -4033,7 +4100,15 @@ const KEEPALIVE_TIMEOUT_MS = (() => {
 server.keepAliveTimeout = KEEPALIVE_TIMEOUT_MS;
 server.headersTimeout = KEEPALIVE_TIMEOUT_MS + 1000;   // Node 要求 headersTimeout > keepAliveTimeout
 
+if (MANAGED_PLUGIN && process.send) {
+  process.once('disconnect', () => process.exit(0));
+}
 server.listen(CFG.port, CFG.host, () => {
+  if (MANAGED_PLUGIN && process.send) {
+    process.send({ type: 'commandcode-proxy-ready', port: server.address().port }, error => {
+      if (error) process.exit(1);
+    });
+  }
   log('info', 'CC Proxy started', {
     url: `http://${CFG.host}:${CFG.port}`,
     api: CFG.apiBase,

@@ -8,3 +8,5 @@ stdout.txt
 stderr.txt
 captured-requests/
 
+
+/dist/
