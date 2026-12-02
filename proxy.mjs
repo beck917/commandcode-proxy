@@ -12,6 +12,8 @@ import { readFileSync, existsSync, appendFileSync } from 'fs';
 import { resolve, dirname } from 'path';
 import { fileURLToPath } from 'url';
 
+const MANAGED_PLUGIN = process.env.CC_MANAGED_PLUGIN === '1';
+
 // ── 配置加载 ──────────────────────────────────────
 const __dirname = dirname(fileURLToPath(import.meta.url));
 
@@ -35,7 +37,7 @@ function loadConfig() {
   };
 
   const configPath = resolve(__dirname, 'config.json');
-  if (existsSync(configPath)) {
+  if (!MANAGED_PLUGIN && existsSync(configPath)) {
     try {
       const user = JSON.parse(readFileSync(configPath, 'utf-8'));
       Object.assign(defaults, user);
@@ -59,6 +61,11 @@ function loadConfig() {
   if (process.env.CC_EMPTY_SYSTEM_PLACEHOLDER) defaults.emptySystemPlaceholder = process.env.CC_EMPTY_SYSTEM_PLACEHOLDER !== 'false';
   if (process.env.CC_UPSTREAM_PROXY) defaults.upstreamProxy = process.env.CC_UPSTREAM_PROXY;
 
+  if (MANAGED_PLUGIN) {
+    defaults.host = '127.0.0.1';
+    defaults.port = 0;
+    defaults.logFile = '';
+  }
   return defaults;
 }
 
@@ -236,8 +243,10 @@ async function checkProtocolDrift() {
     log('warn', 'CC version check failed', { error: e.message });
   }
 }
-checkProtocolDrift(); // 启动时立即检查
-setInterval(checkProtocolDrift, CC_VERSION_REFRESH_MS);
+if (!MANAGED_PLUGIN) {
+  checkProtocolDrift(); // 启动时立即检查
+  setInterval(checkProtocolDrift, CC_VERSION_REFRESH_MS);
+}
 
 // 请求体大小上限：默认 100MB，可用环境变量 CC_MAX_BODY_MB 覆盖（正整数，单位 MB）。
 // 默认值保持 100MB（573e260 为修 issue #7 设定）——不要下调，理由是有实际证据的：
@@ -440,6 +449,7 @@ const INIT_REFRESH_MS = 8 * 60 * 60 * 1000;    // 8h
 const INIT_JITTER_MS  = 2 * 60 * 60 * 1000;    // 2h 抖动
 
 async function ensureInitialized(apiKey, signal) {
+  if (MANAGED_PLUGIN) return;
   const state = getOrCreateKeyState(apiKey);
   const now = Date.now();
   if (now < state.nextInitAt) return;
@@ -4011,7 +4021,15 @@ const KEEPALIVE_TIMEOUT_MS = (() => {
 server.keepAliveTimeout = KEEPALIVE_TIMEOUT_MS;
 server.headersTimeout = KEEPALIVE_TIMEOUT_MS + 1000;   // Node 要求 headersTimeout > keepAliveTimeout
 
+if (MANAGED_PLUGIN && process.send) {
+  process.once('disconnect', () => process.exit(0));
+}
 server.listen(CFG.port, CFG.host, () => {
+  if (MANAGED_PLUGIN && process.send) {
+    process.send({ type: 'commandcode-proxy-ready', port: server.address().port }, error => {
+      if (error) process.exit(1);
+    });
+  }
   log('info', 'CC Proxy started', {
     url: `http://${CFG.host}:${CFG.port}`,
     api: CFG.apiBase,
