@@ -75,10 +75,10 @@ test('server exports a v2 entry point and registering the provider keeps secrets
   assert.equal(starts, 0);
   const cleanup = await server.setup(fixture.ctx);
   t.after(cleanup);
-  assert.equal(starts, 1);
+  assert.equal(starts, 0);
   const provider = fixture.providers.get(PROVIDER_ID);
   assert.equal(provider.package, NATIVE_RESPONSES);
-  assert.equal(provider.settings.baseURL, base + '/v1');
+  assert.equal(provider.settings.baseURL, 'http://127.0.0.1:0/v1');
   assert.equal(provider.integrationID, INTEGRATION_ID);
   assert.equal(provider.settings.apiKey, undefined);
   assert.ok(!JSON.stringify(provider).includes(key));

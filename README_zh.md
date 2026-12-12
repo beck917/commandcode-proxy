@@ -12,7 +12,9 @@
 
 ## OpenCode 2.4.1 插件
 
-准备 Node.js 24 和 Bun 1.4.5，在本仓库目录运行 `npm ci` 和 `npm run build:opencode`。Bun 用于构建终端侧栏。插件启动时使用 Node.js 在回环地址的随机端口运行代理。
+准备 Node.js 24 和 Bun 1.4.5，在本仓库目录运行 `npm ci` 和 `npm run build:opencode`。Bun 用于构建终端侧栏。
+
+插件直接从 Command Code 或指定的外部代理读取模型列表。打开目录或预览文件时不会启动 Node.js。首次请求插件模型时，插件才在本机回环地址的随机端口启动代理，并隐藏 Windows 控制台。同一 OpenCode 服务中配置相同的目录共用代理，最后一个使用它的目录卸载时，代理随之退出。
 
 参考[最小配置](examples/opencode.json)，将此仓库的绝对目录路径加到 OpenCode 的 `opencode.json` 的 `plugins` 数组。重启 OpenCode，用 `/connect` 为 Command Code 输入 API Key，再在 `/models` 里选择 **Command Code (Go Proxy)** 的模型。凭据优先读取 OpenCode 当前连接，其次是 `COMMANDCODE_API_KEY`、`COMMAND_CODE_API_KEY`，最后是 `~/.commandcode/auth.json`。CLI 登录导入后成为 OpenCode 独立保存的连接，CLI 退出不会删除它。
 

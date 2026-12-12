@@ -25,7 +25,7 @@ export async function discoverModels(base, credential, signal) {
   }
 }
 
-export function registerProvider(editor, base, catalog, sourceConnection) {
+export function registerProvider(editor, catalog, sourceConnection) {
   editor.add({
     info: {
       id: PROVIDER_ID,
@@ -33,7 +33,8 @@ export function registerProvider(editor, base, catalog, sourceConnection) {
       integrationID: INTEGRATION_ID,
       activation: 'auto',
       package: NATIVE_RESPONSES,
-      settings: { baseURL: base + '/v1', provider: PROVIDER_ID },
+      // Fail closed until model.request supplies the live loopback port.
+      settings: { baseURL: 'http://127.0.0.1:0/v1', provider: PROVIDER_ID },
     },
     models: [],
     sourceConnection,

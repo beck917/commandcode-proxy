@@ -12,7 +12,9 @@ Built by analyzing official CLI network traffic to accurately replicate the Comm
 
 ## OpenCode 2.4.1 plugin
 
-From this checkout, run `npm ci` and `npm run build:opencode` with Node.js 24 and Bun 1.4.5 on your PATH. Bun builds the TUI bundle. The server launches a Node proxy on a private loopback port.
+From this checkout, run `npm ci` and `npm run build:opencode` with Node.js 24 and Bun 1.4.5 on your PATH. Bun builds the TUI bundle.
+
+The plugin reads the model catalog directly from Command Code or your configured proxy. Opening folders or previewing files does not start Node.js. The first model request starts a proxy on a private loopback port with its Windows console hidden. Locations in the same OpenCode server with matching settings share the proxy until the last location using it unloads.
 
 Add the absolute path to the checkout to the `plugins` array of your OpenCode `opencode.json`. See [the minimal configuration](examples/opencode.json). Restart OpenCode, use `/connect` to enter your Command Code API key, and select a **Command Code (Go Proxy)** model in `/models`. The plugin checks the active OpenCode connection, then `COMMANDCODE_API_KEY` and `COMMAND_CODE_API_KEY`, then `~/.commandcode/auth.json`. When OpenCode imports a CLI login, it keeps an independent saved connection.
 

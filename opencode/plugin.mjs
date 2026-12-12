@@ -1,6 +1,6 @@
 import { KEY_VARIABLES, resolveCredential } from './credentials.mjs';
 import { startBrowserLogin } from './login.mjs';
-import { createProxyManager } from './proxy-process.mjs';
+import { createProxyManager, proxyURL } from './proxy-process.mjs';
 import { createUsageService } from './usage.mjs';
 import { discoverModels, registerProvider } from './models.mjs';
 import { INTEGRATION_ID, PROVIDER_ID, RPC } from './protocol.mjs';
@@ -26,6 +26,9 @@ export function createPlugin({
     id: 'commandcode.proxy',
     async setup(ctx) {
       const options = ctx.options ?? {};
+      // Catalog reads do not need the local Responses translator.
+      const catalogBase = options.proxyURL ? proxyURL(options.proxyURL)
+        : proxyURL(options.upstreamURL || 'https://api.commandcode.ai') + '/provider';
       const manager = proxyManager({
         externalURL: options.proxyURL, upstreamURL: options.upstreamURL, nodePath: options.nodePath,
       });
@@ -72,7 +75,6 @@ export function createPlugin({
           editor.method.update({ integrationID: INTEGRATION_ID, method: { type: 'env', names: KEY_VARIABLES } });
           editor.method.update({ integrationID: INTEGRATION_ID, method: { type: 'key', label: 'Command Code API key' } });
         });
-        const base = await manager.ensureStarted();
         let initial = await account();
         if (initial.credential?.source === 'Command Code CLI' && !initial.connection) {
           // The CLI login remains usable for this run if the host cannot import it.
@@ -82,7 +84,7 @@ export function createPlugin({
 
         let catalog = {
           connection: initial.connection,
-          models: await discover(base, initial.credential, lifetime.signal),
+          models: await discover(catalogBase, initial.credential, lifetime.signal),
         };
         async function refreshCatalog() {
           catalogRefresh?.abort();
@@ -90,13 +92,12 @@ export function createPlugin({
           catalogRefresh = refresh;
           const current = await account();
           if (refresh.signal.aborted || closed) return;
-          const address = await manager.ensureStarted();
-          const models = await discover(address, current.credential, refresh.signal);
+          const models = await discover(catalogBase, current.credential, refresh.signal);
           if (refresh.signal.aborted || closed) return;
           catalog = { connection: current.connection, models };
           await ctx.provider.reload();
         }
-        await ctx.provider.transform(editor => registerProvider(editor, base, catalog.models, catalog.connection));
+        await ctx.provider.transform(editor => registerProvider(editor, catalog.models, catalog.connection));
         if (ctx.event) {
           void (async () => {
             const events = ctx.event.subscribe({

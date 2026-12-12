@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { randomBytes } from 'node:crypto';
-import { mkdtemp, mkdir, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdtemp, mkdir, readFile, rm, symlink, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { setTimeout as sleep } from 'node:timers/promises';
@@ -147,9 +147,14 @@ try {
   assert.match(version.trim(), /^opencode v2\.4\.1$/);
   upstream = await startMockUpstream({ onRequest: fixtureResponse });
   await writeFile(fixtureFile, 'fixture-greeting-ok\n');
+  // The live port now belongs to each model request, not the provider snapshot.
+  // Track the managed process directly in this Linux host fixture.
+  const nodePath = join(directory, 'proxy-node');
+  await symlink(process.execPath, nodePath + '.bin');
+  await writeFile(nodePath, '#!/bin/sh\necho "$$" > "$0.pid"\nexec "$0.bin" "$@"\n', { mode: 0o700 });
   await writeFile(join(project, 'opencode.json'), JSON.stringify({
     plugins: [{ package: root, options: {
-      upstreamURL: 'http://127.0.0.1:' + upstream.port, nodePath: process.execPath,
+      upstreamURL: 'http://127.0.0.1:' + upstream.port, nodePath,
     } }],
   }));
   const port = await allocPort();
@@ -256,17 +261,17 @@ try {
     console.log('OpenCode TUI rendered, switched account quota and refreshed it in a PTY.');
   }
 
-  const proxyHealth = new URL('/health', provider.settings.baseURL);
-  assert.equal(await (await fetch(proxyHealth, { signal: AbortSignal.timeout(1_000) })).text(), 'OK');
+  const proxyPID = Number(await readFile(nodePath + '.pid', 'utf8'));
+  assert.equal(process.kill(proxyPID, 0), true);
   await writeFile(join(project, 'opencode.json'), '{"plugins":[]}');
   await api('/api/location/reload', {});
   await expectEventually(async () => {
     if ((await api('/api/plugin')).some(item => item.id === 'commandcode.proxy')) return false;
     try {
-      await fetch(proxyHealth, { signal: AbortSignal.timeout(500) });
+      process.kill(proxyPID, 0);
       return false;
-    } catch {
-      return true;
+    } catch (error) {
+      return error.code === 'ESRCH';
     }
   }, 'OpenCode plugin unload');
   console.log('OpenCode unloaded the plugin and stopped its managed proxy.');

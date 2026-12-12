@@ -3,6 +3,11 @@ import { fileURLToPath } from 'node:url';
 
 const bundledProxy = fileURLToPath(new URL('../proxy.mjs', import.meta.url));
 
+// OpenCode can import a fresh copy of the plugin for each location.
+// Share only the process, never the account, model inventory or session hooks.
+const poolKey = Symbol.for('commandcode.proxy.managed-processes.v1');
+const pool = globalThis[poolKey] ??= new Map();
+
 export function proxyURL(value) {
   const url = new URL(value);
   if (url.username || url.password) throw new Error('Proxy URL cannot contain credentials.');
@@ -32,13 +37,41 @@ export function createProxyManager({
 } = {}) {
   const external = externalURL ? proxyURL(externalURL) : undefined;
   const upstream = upstreamURL ? proxyURL(upstreamURL) : undefined;
-  let instance;
+  const key = JSON.stringify([proxyPath, nodePath, external, upstream, startupTimeoutMs]);
+  let shared;
   let closed = false;
+
+  return {
+    async ensureStarted() {
+      if (closed) throw new Error('Proxy manager is closed.');
+      if (!shared) {
+        shared = pool.get(key);
+        if (!shared) {
+          shared = createWorker({ external, upstream, nodePath, proxyPath, startupTimeoutMs });
+          pool.set(key, shared);
+        }
+        shared.users++;
+      }
+      return shared.ensureStarted();
+    },
+    async close() {
+      if (closed) return;
+      closed = true;
+      if (!shared || --shared.users > 0) return;
+      pool.delete(key);
+      await shared.close();
+    },
+  };
+}
+
+function createWorker({ external, upstream, nodePath, proxyPath, startupTimeoutMs }) {
+  let instance;
 
   function launch() {
     const controller = new AbortController();
     const active = { controller };
     active.child = fork(proxyPath, [], {
+      windowsHide: true,
       execPath: nodePath, execArgv: [], stdio: ['ignore', 'ignore', 'ignore', 'ipc'],
       env: {
         CC_MANAGED_PLUGIN: '1',
@@ -83,13 +116,12 @@ export function createProxyManager({
   }
 
   return {
+    users: 0,
     async ensureStarted() {
-      if (closed) throw new Error('Proxy manager is closed.');
       instance ??= launch();
       return instance.ready;
     },
     async close() {
-      closed = true;
       const active = instance;
       if (!active) return;
       active.controller.abort(new Error('Proxy manager is closed.'));
